@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <title>Dashboard WebGIS PKKPR</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        #map { height: 90vh; width: 100%; }
+        .panel { position: absolute; top: 10px; right: 10px; z-index: 1000; background: white; padding: 15px; border-radius: 8px; width: 250px; box-shadow: 0 0 15px rgba(0,0,0,0.2); }
+        .search-box { margin-bottom: 10px; width: 100%; }
+    </style>
+</head>
+<body>
+
+    <div class="panel">
+        <h4>Panel Kontrol PKKPR</h4>
+        <input type="text" id="search" class="search-box" placeholder="Cari Nama Perusahaan...">
+        <hr>
+        <label>Unggah SHP (.zip):</label>
+        <input type="file" id="upload-shp" accept=".zip">
+    </div>
+
+    <div id="map"></div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://unpkg.com/shpjs@latest/dist/shp.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+
+    <script>
+        // 1. Inisialisasi Peta
+        const map = L.map('map').setView([-2.5, 118], 5);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+
+        // 2. Koneksi Supabase (Ganti dengan API Key Anda)
+        const supabaseUrl = 'YOUR_SUPABASE_URL';
+        const supabaseKey = 'YOUR_SUPABASE_ANON_KEY';
+        const supabase = supabasejs.createClient(supabaseUrl, supabaseKey);
+
+        let pkkprLayer;
+
+        // 3. Fungsi Load Data dari Database
+        async function loadData() {
+            const { data, error } = await supabase.rpc('get_geojson_pkkpr');
+            if (data) {
+                if (pkkprLayer) map.removeLayer(pkkprLayer);
+                pkkprLayer = L.geoJSON(data, {
+                    style: (f) => ({ color: 'blue', fillOpacity: 0.4 }),
+                    onEachFeature: (f, l) => {
+                        l.bindPopup(`<b>${f.properties.nama_perusahaan}</b><br>Status: ${f.properties.status_izin}`);
+                    }
+                }).addTo(map);
+            }
+        }
+
+        // 4. Handle Upload File SHP
+        document.getElementById('upload-shp').onchange = function(e) {
+            const file = e.target.files[0];
+            const reader = new FileReader();
+            reader.onload = async function(event) {
+                const geojson = await shp(event.target.result);
+                
+                // Simpan ke Supabase
+                const toInsert = geojson.features.map(f => ({
+                    nama_perusahaan: f.properties.NAMA_PT || f.properties.company,
+                    status_izin: f.properties.STATUS || 'Proses',
+                    geom: f.geometry
+                }));
+
+                await supabase.from('data_pkkpr').insert(toInsert);
+                alert("Data berhasil diunggah!");
+                loadData();
+            };
+            reader.readAsArrayBuffer(file);
+        };
+
+        // 5. Fitur Pencarian
+        document.getElementById('search').onkeyup = function(e) {
+            const val = e.target.value.toLowerCase();
+            pkkprLayer.eachLayer(layer => {
+                const name = layer.feature.properties.nama_perusahaan.toLowerCase();
+                if (name.includes(val)) {
+                    layer.setStyle({ color: 'red', weight: 4 });
+                } else {
+                    layer.setStyle({ color: 'blue', weight: 2 });
+                }
+            });
+        };
+
+        loadData();
+    </script>
+</body>
+</html>
+<div class="panel">
+    <h4>Panel Kontrol PKKPR</h4>
+    <input type="text" id="search" class="search-box" placeholder="Cari Nama Perusahaan...">
+    
+    <label>Filter Status:</label>
+    <select id="filter-status" class="search-box">
+        <option value="Semua">Semua Status</option>
+        <option value="Disetujui">Disetujui</option>
+        <option value="Proses">Proses</option>
+        <option value="Ditolak">Ditolak</option>
+    </select>
+    
+    <hr>
+    <label>Unggah SHP (.zip):</label>
+    <input type="file" id="upload-shp" accept=".zip">
+</div>
+// Fungsi menentukan warna berdasarkan status
+function getColor(status) {
+    switch (status) {
+        case 'Disetujui': return '#2ecc71'; // Hijau
+        case 'Proses':    return '#f1c40f'; // Kuning
+        case 'Ditolak':   return '#e74c3c'; // Merah
+        default:          return '#3498db'; // Biru
+    }
+}
+
+// Modifikasi fungsi loadData untuk mendukung filter
+async function loadData(filterValue = 'Semua') {
+    const { data, error } = await supabase.rpc('get_geojson_pkkpr');
+    
+    if (data) {
+        if (pkkprLayer) map.removeLayer(pkkprLayer);
+
+        pkkprLayer = L.geoJSON(data, {
+            // Filter data sebelum ditampilkan
+            filter: function(feature) {
+                if (filterValue === 'Semua') return true;
+                return feature.properties.status_izin === filterValue;
+            },
+            style: function(feature) {
+                return {
+                    fillColor: getColor(feature.properties.status_izin),
+                    weight: 2,
+                    opacity: 1,
+                    color: 'white',
+                    fillOpacity: 0.6
+                };
+            },
+            onEachFeature: (f, l) => {
+                l.bindPopup(`
+                    <strong>${f.properties.nama_perusahaan}</strong><br>
+                    Status: <span style="color:${getColor(f.properties.status_izin)}">${f.properties.status_izin}</span>
+                `);
+            }
+        }).addTo(map);
+    }
+}
+
+// Event Listener untuk Dropdown Filter
+document.getElementById('filter-status').onchange = function(e) {
+    loadData(e.target.value);
+};
+.legend {
+    background: white;
+    padding: 10px;
+    line-height: 18px;
+    border-radius: 5px;
+    box-shadow: 0 0 15px rgba(0,0,0,0.2);
+}
+.legend i {
+    width: 18px; height: 18px; float: left; margin-right: 8px; opacity: 0.7;
+}
+const legend = L.control({position: 'bottomright'});
+legend.onAdd = function (map) {
+    const div = L.DomUtil.create('div', 'info legend');
+    const labels = ['Disetujui', 'Proses', 'Ditolak'];
+    div.innerHTML = '<strong>Legenda Status</strong><br>';
+    labels.forEach(label => {
+        div.innerHTML += `<i style="background:${getColor(label)}"></i> ${label}<br>`;
+    });
+    return div;
+};
+legend.addTo(map);
+<div id="stats-panel" style="position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 1000; display: flex; gap: 15px;">
+    <div class="stat-card" style="background: white; padding: 10px 20px; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); text-align: center;">
+        <div style="font-size: 12px; color: gray;">Total Berkas</div>
+        <div id="total-count" style="font-size: 18px; font-weight: bold;">0</div>
+    </div>
+    <div class="stat-card" style="background: #2ecc71; color: white; padding: 10px 20px; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); text-align: center;">
+        <div style="font-size: 12px; opacity: 0.9;">Disetujui</div>
+        <div id="approved-count" style="font-size: 18px; font-weight: bold;">0</div>
+    </div>
+    <div class="stat-card" style="background: #f1c40f; color: white; padding: 10px 20px; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); text-align: center;">
+        <div style="font-size: 12px; opacity: 0.9;">Proses</div>
+        <div id="process-count" style="font-size: 18px; font-weight: bold;">0</div>
+    </div>
+</div>
+async function updateDashboard() {
+    const { data, error } = await supabase.rpc('get_pkkpr_stats');
+    
+    if (data) {
+        let total = 0;
+        let approved = 0;
+        let process = 0;
+
+        data.forEach(item => {
+            total += parseInt(item.jumlah_berkas);
+            if (item.status_izin === 'Disetujui') approved = item.jumlah_berkas;
+            if (item.status_izin === 'Proses') process = item.jumlah_berkas;
+        });
+
+        document.getElementById('total-count').innerText = total;
+        document.getElementById('approved-count').innerText = approved;
+        document.getElementById('process-count').innerText = process;
+    }
+}
+
+// Panggil fungsi ini setiap kali loadData() atau setelah upload selesai
+loadData().then(() => updateDashboard());
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<button id="export-excel" style="width: 100%; margin-top: 10px; padding: 8px; background-color: #27ae60; color: white; border: none; border-radius: 4px; cursor: pointer;">
+    📥 Unduh Laporan Excel
+</button>
+document.getElementById('export-excel').onclick = async function() {
+    // 1. Ambil data mentah dari Supabase (bukan GeoJSON, tapi tabel biasa)
+    const { data, error } = await supabase
+        .from('data_pkkpr')
+        .select('nama_perusahaan, status_izin, created_at'); // Pilih kolom yang ingin diexport
+
+    if (error) {
+        alert("Gagal mengambil data untuk export");
+        return;
+    }
+
+    if (data.length === 0) {
+        alert("Tidak ada data untuk diunduh");
+        return;
+    }
+
+    // 2. Format data agar lebih rapi di Excel
+    const formattedData = data.map((item, index) => ({
+        "No": index + 1,
+        "Nama Perusahaan": item.nama_perusahaan,
+        "Status Izin": item.status_izin,
+        "Tanggal Input": new Date(item.created_at).toLocaleDateString('id-ID')
+    }));
+
+    // 3. Proses konversi ke Excel menggunakan SheetJS
+    const worksheet = XLSX.utils.json_to_sheet(formattedData);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, "Data PKKPR");
+
+    // 4. Download file
+    XLSX.writeFile(workbook, "Laporan_Sebaran_PKKPR.xlsx");
+};
